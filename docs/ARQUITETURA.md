@@ -151,22 +151,26 @@ Os limiares são fixos e ficam no código, à vista, para a pessoa poder discord
 | Regra | Dispara quando | ATT&CK | D3FEND aplicado |
 |---|---|---|---|
 | `beaconing` | 6 ou mais conexões de um host interno ao mesmo destino externo e porta, com intervalo mediano de 5 s ou mais e 80% dos intervalos a até 20% da mediana | T1071 | D3-PMAD |
-| `download_executavel` | resposta HTTP 2xx com extensão (.exe, .dll, .ps1, .hta...) ou tipo executável | T1105 | D3-APCA |
+| `download_executavel` | resposta HTTP 2xx com extensão (.exe, .dll, .ps1, .hta...), tipo executável ou corpo que começa com MZ ou ELF; com nome de outra coisa (como `.gun`), marca extensão falsa e fica alta mesmo em domínio conhecido | T1105 | D3-APCA |
 | `dga` | 15 ou mais domínios distintos com NXDOMAIN para o mesmo cliente | T1568.002 | D3-DNSTA |
 | `tunel_dns` | sob a mesma zona: 20 ou mais nomes únicos com média de 40 caracteres, ou 20 ou mais consultas TXT | T1071.004 | D3-DNSTA |
 | `credencial_em_claro` | HTTP Basic, campo de senha em formulário ou URL, ou FTP, Telnet, POP3, IMAP com conexão aceita | T1552 | D3-APCA |
 | `forca_bruta` | 10 ou mais respostas 401 ou 403 do mesmo servidor ao mesmo cliente; alta se depois vier sucesso no mesmo caminho | T1110.001 | D3-ANET |
 | `ataque_web` | URL com path traversal, SQL injection, XSS, injeção de comando ou Log4Shell (decodificada duas vezes); alta se a resposta foi 2xx | T1190 | D3-APCA |
-| `varredura_portas` / `varredura_hosts` | 10 ou mais portas (ou hosts) com conexão sem resposta ou recusada | T1046 | D3-CAA |
+| `varredura_portas` / `varredura_hosts` | 10 ou mais portas (ou hosts) com conexão sem resposta ou recusada; na de hosts não contam portas de e-mail nem destinos externos com nome resolvido antes (programa indo a um site, não varredura) | T1046 | D3-CAA |
 | `sondagem_udp` | 20 ou mais mensagens UDP sem resposta do mesmo host para o mesmo destino (fora DNS) | T1046 | D3-CAA, D3-ISVA |
 | `movimentacao_lateral` | SMB, RDP, WinRM, RPC ou SSH aceitos de um host interno para 3 ou mais internos | T1021 | D3-ANAA, D3-RTSD |
 | `exfiltracao_volume` | 50 MB ou mais para um destino externo, com 5 vezes mais saída que entrada | T1041 | D3-PHDURA |
 | `tls_antigo` | SSL 3.0, TLS 1.0 ou 1.1 negociados | (higiene) | D3-PMAD |
-| `user_agent_suspeito` | user agent vazio, de ferramenta (curl, PowerShell, certutil...), de MSIE antigo ou de navegador obsoleto (Firefox abaixo de 78, Chrome abaixo de 80) | T1071.001 | D3-PMAD |
+| `user_agent_suspeito` | user agent vazio, de ferramenta (curl, PowerShell, certutil...), de MSIE antigo, da biblioteca Indy do Delphi (média) ou de navegador obsoleto (Firefox abaixo de 78, Chrome abaixo de 80) | T1071.001 | D3-PMAD |
 | `porta_incomum` | HTTP ou TLS confirmados pelo conteúdo, para fora, em porta fora do padrão | T1571 | D3-PMAD |
 | `protocolo_disfarcado` | dados numa porta de DNS, HTTP ou TLS que não são esse protocolo (64 bytes ou mais, com resposta); alta na porta 53 | T1571 | D3-PMAD |
 | `certificado_suspeito` | certificado autoassinado, vencido, ainda não válido ou emitido para outro nome, em conexão para fora | T1573.002 | D3-PCA |
-| `c2_rotativo` | o mesmo formato de requisição (método, forma do caminho, nomes dos parâmetros) e o mesmo user agent para 5 domínios ou mais, 15 pedidos ou mais, metade ou mais com erro | T1008 | D3-CSPP |
+| `c2_rotativo` | o mesmo formato de requisição (método, forma do caminho, nomes dos parâmetros) e o mesmo user agent para 5 domínios ou mais, 15 pedidos ou mais, metade ou mais com erro; `GET /` não conta, `POST /` conta | T1008 | D3-CSPP |
+| `redirecionamento_suspeito` | redirecionamento HTTP (Location) que aponta para arquivo compactado, executável ou script; os saltos anteriores do mesmo cliente (até 2 min entre eles) formam a cadeia; alta se começa num encurtador ou tem 2 saltos ou mais | T1204.001 | D3-UA |
+| `checkin_c2` | POST de formulário com um valor no formato de nome de computador Windows (FULANO-PC, DESKTOP-..., WIN-...), lido mesmo quando o corpo vem no segmento seguinte | T1071.001 | D3-CSPP |
+| `post_disfarcado` | POST declarado como formulário cujo corpo tem mais de um quarto de bytes que não são texto | T1001 | D3-PMAD |
+| `envio_spam` | conexões SMTP (25, 465, 587) de um host da rede para 10 servidores externos ou mais, aceitas ou não | T1496.002 | D3-CAA |
 
 Faixas de documentação e teste (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24,
 198.18.0.0/15, 2001:db8::/32) têm escopo próprio, `reservado`, e contam como
@@ -176,7 +180,9 @@ como aberta, e não como sem resposta.
 
 Na história, alertas de severidade baixa entram na sequência mas não contam
 como fase. A confiança é alta com três fases, com entrega seguida de comando,
-ou com duas condutas graves em fases diferentes. Abaixo das sequências, a
+ou com duas condutas graves em fases diferentes. Contato com o nome da máquina
+e POST disfarçado contam como sinal forte de comando, como protocolo disfarçado e
+rotação de domínios. Envio de spam entra numa fase própria, `impacto`. Abaixo das sequências, a
 seção **O que aconteceu na rede** descreve cada host (conexões, sem resposta,
 DNS, HTTP, volume) com ou sem alerta.
 
@@ -195,9 +201,9 @@ só vê o que passa pela rede, e a tela de cobertura diz isso para cada técnica
 
 | Status | Critério | ATT&CK 20.0 |
 |---|---|---|
-| Detectada | alguma regra do Panthera Wire cobre a técnica (ou uma subtécnica dela) | 11 |
-| Visível na rede, sem regra ainda | a MITRE associa Network Traffic Content, Network Traffic Flow, Network Connection Creation ou Network Share Access à detecção dela | 221 |
-| Fora do alcance da rede | a MITRE não associa dados de rede à detecção (acontece dentro da máquina) ou não publicou estratégia de detecção | 474 |
+| Detectada | alguma regra do Panthera Wire cobre a técnica (ou uma subtécnica dela) | 22 |
+| Visível na rede, sem regra ainda | a MITRE associa Network Traffic Content, Network Traffic Flow, Network Connection Creation ou Network Share Access à detecção dela | 212 |
+| Fora do alcance da rede | a MITRE não associa dados de rede à detecção (acontece dentro da máquina) ou não publicou estratégia de detecção | 472 |
 
 A segunda linha é a lista de trabalho das próximas regras.
 
@@ -208,7 +214,7 @@ analisa, filtra ou isola esse artefato ou um mais genérico que o contém.
 Subtécnicas herdam os artefatos da técnica-mãe. Técnicas que a ontologia ainda
 não liga a nenhum artefato (como T1046) aparecem como "sem contramedida no
 D3FEND", sem inventar. Cada alerta mostra a contramedida que o próprio Panthera
-Wire aplica (7 no total, todas de detecção) e as demais como recomendação,
+Wire aplica (12 no total, todas de detecção) e as demais como recomendação,
 agrupadas por tática defensiva.
 
 Atualizar: baixar `enterprise-attack.json` e `d3fend.json` numa pasta e rodar

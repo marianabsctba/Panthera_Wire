@@ -135,6 +135,9 @@ struct Estado {
     remontagens: HashMap<(u32, bool), Direcao>,
     /// Pedido HTTP cujo cabeçalho ainda não terminou (só o lado do cliente).
     http_partido: HashMap<u32, Direcao>,
+    /// Corpo HTTP que vem no segmento seguinte ao cabeçalho: (fluxo, ida)
+    /// aponta o evento e, no pedido, o tipo declarado.
+    corpo_pendente: HashMap<(u32, bool), (usize, Option<String>)>,
     total_tls: u64,
     dhcp: Vec<EventoDhcp>,
     total_dhcp: u64,
@@ -378,6 +381,8 @@ impl Estado {
                     self.http_continua(id, o.0, d.0, porta_servidor, seq, carga, ts);
                 } else if http::parece_http(carga) {
                     self.http_inicio(id, ida, o.0, d.0, porta_servidor, seq, carga, ts);
+                } else if !carga.is_empty() {
+                    self.http_corpo(id, ida, carga);
                 }
                 return;
             }
@@ -435,6 +440,23 @@ impl Estado {
             if let Some(r) = self.http_partido.remove(&id) {
                 self.evento_http(id, o, d, porta, &r.em_bytes(), ts);
             }
+        }
+    }
+
+    /// Primeiro segmento do corpo, quando o cabeçalho veio sozinho. Os
+    /// segmentos de 6 bytes zerados são enchimento de quadro Ethernet.
+    fn http_corpo(&mut self, id: u32, ida: bool, carga: &[u8]) {
+        if carga.iter().all(|&b| b == 0) {
+            return;
+        }
+        let Some((i, tipo)) = self.corpo_pendente.remove(&(id, ida)) else { return };
+        let Some(e) = self.http.get_mut(i) else { return };
+        if ida {
+            let c = http::ler_corpo(tipo.as_deref(), carga);
+            e.corpo_binario = c.binario_como_formulario;
+            e.nome_maquina = c.nome_maquina;
+        } else {
+            e.assinatura = http::assinatura(carga);
         }
     }
 
@@ -508,7 +530,17 @@ impl Estado {
 
     fn evento_http(&mut self, id: u32, o: IpAddr, d: IpAddr, porta: u16, carga: &[u8], ts: u64) {
         match http::ler(carga) {
-            Some(http::MensagemHttp::Requisicao { metodo, caminho, host, user_agent, autorizacao, senha_em_claro }) => {
+            Some(http::MensagemHttp::Requisicao {
+                metodo,
+                caminho,
+                host,
+                user_agent,
+                autorizacao,
+                senha_em_claro,
+                tipo_corpo,
+                tamanho_corpo,
+                corpo,
+            }) => {
                 self.marcar(id, "HTTP");
                 if let Some(h) = &host {
                     let sem_porta = if h.starts_with('[') { h.as_str() } else { h.split(':').next().unwrap_or(h) };
@@ -521,6 +553,10 @@ impl Estado {
                     return;
                 }
                 self.http_pendente.entry(id).or_default().push_back(self.http.len());
+                if corpo.is_none() && tamanho_corpo > 0 && self.corpo_pendente.len() < MAX_REMONTAGENS {
+                    self.corpo_pendente.insert((id, true), (self.http.len(), tipo_corpo));
+                }
+                let corpo = corpo.unwrap_or_default();
                 self.http.push(EventoHttp {
                     ts_us: ts,
                     fluxo: id,
@@ -537,16 +573,25 @@ impl Estado {
                     tipo_conteudo: None,
                     tamanho: None,
                     servidor_http: None,
+                    redireciona: None,
+                    assinatura: None,
+                    corpo_binario: corpo.binario_como_formulario,
+                    nome_maquina: corpo.nome_maquina,
                 });
             }
-            Some(http::MensagemHttp::Resposta { status, tipo_conteudo, tamanho, servidor }) => {
+            Some(http::MensagemHttp::Resposta { status, tipo_conteudo, tamanho, servidor, local, assinatura, sem_corpo }) => {
                 self.marcar(id, "HTTP");
                 let Some(i) = self.http_pendente.get_mut(&id).and_then(VecDeque::pop_front) else { return };
+                if sem_corpo && (200..300).contains(&status) && tamanho != Some(0) && self.corpo_pendente.len() < MAX_REMONTAGENS {
+                    self.corpo_pendente.insert((id, false), (i, None));
+                }
                 let e = &mut self.http[i];
                 e.status = Some(status);
                 e.tipo_conteudo = tipo_conteudo;
                 e.tamanho = tamanho;
                 e.servidor_http = servidor;
+                e.redireciona = local;
+                e.assinatura = assinatura;
             }
             None => {}
         }

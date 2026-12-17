@@ -56,6 +56,10 @@ pub const REGRAS: &[Regra] = &[
     Regra { regra: "certificado_suspeito", tecnica: Some("T1573.002"), fase: "comando_e_controle", d3fend: &["D3-PCA"] },
     Regra { regra: "protocolo_disfarcado", tecnica: Some("T1571"), fase: "comando_e_controle", d3fend: &["D3-PMAD"] },
     Regra { regra: "c2_rotativo", tecnica: Some("T1008"), fase: "comando_e_controle", d3fend: &["D3-CSPP"] },
+    Regra { regra: "redirecionamento_suspeito", tecnica: Some("T1204.001"), fase: "entrega", d3fend: &["D3-UA"] },
+    Regra { regra: "checkin_c2", tecnica: Some("T1071.001"), fase: "comando_e_controle", d3fend: &["D3-CSPP"] },
+    Regra { regra: "post_disfarcado", tecnica: Some("T1001"), fase: "comando_e_controle", d3fend: &["D3-PMAD"] },
+    Regra { regra: "envio_spam", tecnica: Some("T1496.002"), fase: "impacto", d3fend: &["D3-CAA"] },
 ];
 
 fn regra(nome: &str) -> &'static Regra {
@@ -161,6 +165,10 @@ pub fn detectar(d: &Dados) -> Vec<Alerta> {
     certificado_suspeito(d, &mut a);
     protocolo_disfarcado(d, &mut a);
     c2_rotativo(d, &mut a);
+    redirecionamento_suspeito(d, &mut a);
+    checkin_c2(d, &mut a);
+    post_disfarcado(d, &mut a);
+    envio_spam(d, &mut a);
     dga(d, &mut a);
     tunel_dns(d, &mut a);
     credencial_em_claro(d, &mut a);
@@ -274,7 +282,8 @@ fn download_executavel(d: &Dados, saida: &mut Vec<Alerta>) {
         let tipo = h.tipo_conteudo.as_deref().unwrap_or("").to_ascii_lowercase();
         let por_extensao = EXTENSOES_EXECUTAVEIS.iter().any(|e| caminho.ends_with(e));
         let por_tipo = TIPOS_EXECUTAVEIS.iter().any(|t| tipo.starts_with(t));
-        if !por_extensao && !por_tipo {
+        let por_assinatura = matches!(h.assinatura, Some("pe" | "elf"));
+        if !por_extensao && !por_tipo && !por_assinatura {
             continue;
         }
         let host = h.host.clone().unwrap_or_else(|| d.nome_ou_ip(&h.servidor));
@@ -287,7 +296,17 @@ fn download_executavel(d: &Dados, saida: &mut Vec<Alerta>) {
         let host_sem_porta = host.split(':').next().unwrap_or(&host).to_owned();
         let ip_direto = host_sem_porta.parse::<IpAddr>().is_ok();
         let atualizacao = atualizacao_conhecida(&url);
+        let caminho = h.caminho.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
+        // Executável de verdade (começa com MZ ou ELF) com nome de outra coisa.
+        let extensao_falsa =
+            matches!(h.assinatura, Some("pe" | "elf")) && !EXTENSOES_EXECUTAVEIS.iter().any(|e| caminho.ends_with(e));
         let mut parametros = vec![("url", url), ("ip_direto", ip_direto.to_string())];
+        if extensao_falsa {
+            parametros.push(("extensao_falsa", "true".into()));
+        }
+        if let Some(a) = h.assinatura {
+            parametros.push(("assinatura", a.into()));
+        }
         if let Some(t) = &h.tipo_conteudo {
             parametros.push(("tipo", t.chars().take(80).collect()));
         }
@@ -297,7 +316,7 @@ fn download_executavel(d: &Dados, saida: &mut Vec<Alerta>) {
         saida.push(alerta(
             Novo {
                 regra: "download_executavel",
-                severidade: if conhecido(&host_sem_porta) || atualizacao { "baixa" } else { "alta" },
+                severidade: if (conhecido(&host_sem_porta) || atualizacao) && !extensao_falsa { "baixa" } else { "alta" },
                 host: cliente,
                 alvo: Some(host_sem_porta),
                 alvo_ip: Some(h.servidor),
@@ -722,6 +741,9 @@ fn varredura(d: &Dados, saida: &mut Vec<Alerta>) {
         let (p, g) = portas.entry((f.origem, f.destino)).or_default();
         p.insert(f.porta_destino);
         g.somar(f.inicio_us, f.id);
+        if !conta_como_varredura_de_hosts(d, f) {
+            continue;
+        }
         let (h, g) = hosts.entry((f.origem, f.porta_destino)).or_default();
         h.insert(f.destino);
         g.somar(f.inicio_us, f.id);
@@ -759,6 +781,17 @@ fn varredura(d: &Dados, saida: &mut Vec<Alerta>) {
             ));
         }
     }
+}
+
+/// Portas de envio de e-mail: muitos destinos nelas é spam, não varredura.
+pub(crate) const PORTAS_SMTP: &[u16] = &[25, 465, 587];
+
+/// Varredura procura endereços, não nomes: conexão que falhou para um destino
+/// externo cujo nome foi resolvido antes é um programa indo a um site (ou a uma
+/// isca) que não respondeu. E-mail para muitos servidores é outra regra.
+pub(crate) fn conta_como_varredura_de_hosts(d: &Dados, f: &Fluxo) -> bool {
+    let com_nome = para_fora(&f.origem, &f.destino) && d.nomes.get(&f.destino).is_some_and(|n| !n.is_empty());
+    !com_nome && !PORTAS_SMTP.contains(&f.porta_destino)
 }
 
 /// Um host interno usando serviços de administração remota em vários outros.
@@ -863,7 +896,7 @@ fn tls_antigo(d: &Dados, saida: &mut Vec<Alerta>) {
 
 const FERRAMENTAS: &[&str] = &[
     "curl/", "wget/", "python-requests", "python-urllib", "powershell", "winhttp", "go-http-client",
-    "libwww-perl", "nmap", "sqlmap", "nikto", "certutil", "bitsadmin", "msie 6.0", "msie 5.",
+    "libwww-perl", "nmap", "sqlmap", "nikto", "certutil", "bitsadmin", "msie 6.0", "msie 5.", "indy library",
 ];
 
 fn user_agent(d: &Dados, saida: &mut Vec<Alerta>) {
@@ -884,7 +917,9 @@ fn user_agent(d: &Dados, saida: &mut Vec<Alerta>) {
         g.somar(h.ts_us, h.fluxo);
     }
     for ((cliente, ua), (g, marca)) in grupos {
-        let grave = matches!(marca, "powershell" | "certutil" | "bitsadmin");
+        // A biblioteca Indy (Delphi) quase só aparece em trojans bancários:
+        // programa legítimo que a usa costuma trocar o user agent padrão.
+        let grave = matches!(marca, "powershell" | "certutil" | "bitsadmin" | "indy library");
         saida.push(alerta(
             Novo {
                 regra: "user_agent_suspeito",
@@ -920,13 +955,15 @@ fn forma(h: &EventoHttp) -> Option<String> {
         .filter(|p| !p.is_empty())
         .map(|p| if p.contains('.') { p.to_ascii_lowercase() } else { format!("<{}>", p.len()) })
         .collect();
-    // Só a raiz não diz nada: muita coisa legítima pede "/".
-    if pedacos.is_empty() {
+    // Só a raiz não diz nada: muita coisa legítima pede "/". Enviar dados
+    // para a raiz de dezenas de sites, por outro lado, não é navegação.
+    if pedacos.is_empty() && h.metodo != "POST" {
         return None;
     }
     let mut nomes: Vec<&str> = consulta.split('&').filter_map(|p| p.split('=').next()).filter(|n| !n.is_empty()).collect();
     nomes.sort_unstable();
-    Some(format!("{} /{}/?{}", h.metodo, pedacos.join("/"), nomes.join("&")))
+    let caminho = if pedacos.is_empty() { "/".to_owned() } else { format!("/{}/", pedacos.join("/")) };
+    Some(format!("{} {caminho}?{}", h.metodo, nomes.join("&")))
 }
 
 /// O mesmo formato de requisição, com o mesmo user agent, para muitos domínios
@@ -988,6 +1025,207 @@ fn c2_rotativo(d: &Dados, saida: &mut Vec<Alerta>) {
                 ],
             },
             g,
+        ));
+    }
+}
+
+/// Encurtadores de URL: o primeiro salto de muita campanha de phishing.
+const ENCURTADORES: &[&str] = &[
+    "bit.ly", "bitly.com", "goo.gl", "tinyurl.com", "t.co", "ow.ly", "is.gd", "v.gd", "buff.ly", "cutt.ly", "rebrand.ly",
+    "shorturl.at", "rb.gy", "tiny.cc", "migre.me", "encurtador.com.br",
+];
+
+fn encurtador(host: &str) -> bool {
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    ENCURTADORES.iter().any(|e| h == *e || h.ends_with(&format!(".{e}")))
+}
+
+/// Arquivos que entregam malware: compactados que escondem o executável e os
+/// próprios executáveis e scripts.
+const EXTENSOES_ENTREGA: &[&str] = &[".zip", ".rar", ".7z", ".gz", ".tgz", ".cab", ".ace", ".arj", ".js", ".jse", ".wsf"];
+
+/// Máximo entre um salto e o seguinte para contarem como a mesma cadeia.
+const SALTO_US: u64 = 120 * 1_000_000;
+
+/// Host (sem porta) e caminho para onde um Location aponta. Relativo fica no
+/// mesmo host.
+fn destino_do_redirecionamento(origem: &str, local: &str) -> (String, String) {
+    let absoluto = local.split_once("://").map(|(_, r)| r).or_else(|| local.strip_prefix("//"));
+    match absoluto {
+        Some(r) => {
+            let (h, c) = r.split_once('/').unwrap_or((r, ""));
+            let h = h.rsplit('@').next().unwrap_or(h);
+            (h.split(':').next().unwrap_or(h).to_ascii_lowercase(), format!("/{c}"))
+        }
+        None => (origem.to_ascii_lowercase(), local.to_owned()),
+    }
+}
+
+/// Redirecionamentos encadeados que terminam num arquivo compactado ou
+/// executável, quase sempre começando num encurtador: o link do e-mail de
+/// "segunda via de boleto" que leva ao download do malware. O último salto
+/// costuma ir para HTTPS num serviço legítimo de hospedagem, então o que se vê
+/// é o Location que aponta para o arquivo.
+fn redirecionamento_suspeito(d: &Dados, saida: &mut Vec<Alerta>) {
+    let mut saltos: Vec<(&EventoHttp, String, String, String)> = Vec::new();
+    for h in d.http {
+        let (Some(300..=399), Some(local), Some(origem)) = (h.status, &h.redireciona, host_http(h)) else { continue };
+        let (destino, caminho) = destino_do_redirecionamento(&origem, local);
+        saltos.push((h, origem.to_ascii_lowercase(), destino, caminho));
+    }
+    saltos.sort_by_key(|s| s.0.ts_us);
+    let mut vistos = BTreeSet::new();
+    for (i, (h, origem, destino, caminho)) in saltos.iter().enumerate() {
+        let sem_consulta = caminho.split(['?', '#']).next().unwrap_or("");
+        let arquivo = sem_consulta.rsplit('/').next().unwrap_or("");
+        let minusculo = arquivo.to_ascii_lowercase();
+        let entrega = EXTENSOES_ENTREGA.iter().chain(EXTENSOES_EXECUTAVEIS).any(|e| minusculo.ends_with(e));
+        let url: String = format!("{destino}{sem_consulta}").chars().take(200).collect();
+        if !entrega || !vistos.insert((h.cliente, url.clone())) {
+            continue;
+        }
+        // Volta pelos saltos anteriores do mesmo cliente que levaram até aqui.
+        let mut cadeia = vec![destino.clone(), origem.clone()];
+        let mut g = Grupo::default();
+        g.somar(h.ts_us, h.fluxo);
+        let (mut atual, mut instante) = (origem, h.ts_us);
+        for (h2, o2, d2, _) in saltos[..i].iter().rev() {
+            if h2.cliente == h.cliente && d2 == atual && instante - h2.ts_us <= SALTO_US && cadeia.len() < 8 {
+                cadeia.push(o2.clone());
+                g.somar(h2.ts_us, h2.fluxo);
+                (atual, instante) = (o2, h2.ts_us);
+            }
+        }
+        cadeia.reverse();
+        cadeia.dedup();
+        let comeca_em_encurtador = encurtador(&cadeia[0]);
+        let n_saltos = cadeia.len() - 1;
+        saida.push(alerta(
+            Novo {
+                regra: "redirecionamento_suspeito",
+                severidade: if comeca_em_encurtador || n_saltos >= 2 { "alta" } else { "media" },
+                host: h.cliente,
+                alvo: Some(origem.clone()),
+                alvo_ip: Some(h.servidor),
+                parametros: vec![
+                    ("cadeia", cadeia.join(" → ").chars().take(300).collect()),
+                    ("arquivo", arquivo.chars().take(120).collect()),
+                    ("url", url),
+                    ("encurtador", comeca_em_encurtador.to_string()),
+                    ("saltos", n_saltos.to_string()),
+                ],
+            },
+            g,
+        ));
+    }
+}
+
+/// Formulário enviado com o nome da máquina: o primeiro contato de um malware
+/// com o servidor de comando, avisando "mais uma vítima" e quem ela é.
+fn checkin_c2(d: &Dados, saida: &mut Vec<Alerta>) {
+    let mut grupos: BTreeMap<(IpAddr, IpAddr, String), (Grupo, String, String, u64)> = BTreeMap::new();
+    for h in d.http {
+        let (Some(nome), "POST") = (&h.nome_maquina, h.metodo.as_str()) else { continue };
+        let host = host_http(h).unwrap_or_else(|| d.nome_ou_ip(&h.servidor));
+        let caminho: String = h.caminho.split('?').next().unwrap_or("").chars().take(120).collect();
+        let (g, _, _, n) = grupos.entry((h.cliente, h.servidor, host)).or_insert_with(|| (Grupo::default(), nome.clone(), caminho, 0));
+        g.somar(h.ts_us, h.fluxo);
+        *n += 1;
+    }
+    for ((cliente, servidor, host), (g, nome, caminho, n)) in grupos {
+        saida.push(alerta(
+            Novo {
+                regra: "checkin_c2",
+                severidade: if conhecido(&host) { "media" } else { "alta" },
+                host: cliente,
+                alvo: Some(host),
+                alvo_ip: Some(servidor),
+                parametros: vec![("nome_maquina", nome), ("caminho", caminho), ("pedidos", n.to_string())],
+            },
+            g,
+        ));
+    }
+}
+
+/// POST que se declara formulário, mas leva bytes que não são texto: dado
+/// cifrado passando por um envio de formulário comum.
+fn post_disfarcado(d: &Dados, saida: &mut Vec<Alerta>) {
+    let mut grupos: BTreeMap<(IpAddr, IpAddr, String), (Grupo, String, u64)> = BTreeMap::new();
+    for h in d.http {
+        if !h.corpo_binario {
+            continue;
+        }
+        let host = host_http(h).unwrap_or_else(|| d.nome_ou_ip(&h.servidor));
+        let (g, _, n) =
+            grupos.entry((h.cliente, h.servidor, host)).or_insert_with(|| (Grupo::default(), h.caminho.chars().take(160).collect(), 0));
+        g.somar(h.ts_us, h.fluxo);
+        *n += 1;
+    }
+    for ((cliente, servidor, host), (g, exemplo, n)) in grupos {
+        let pedidos = n.to_string();
+        saida.push(alerta(
+            Novo {
+                regra: "post_disfarcado",
+                severidade: if conhecido(&host) { "media" } else { "alta" },
+                host: cliente,
+                alvo: Some(host),
+                alvo_ip: Some(servidor),
+                parametros: vec![("exemplo", exemplo), ("pedidos", pedidos)],
+            },
+            g,
+        ));
+    }
+}
+
+/// Uma máquina da rede abrindo SMTP com muitos servidores de e-mail lá fora:
+/// estação infectada mandando spam. Só servidor de e-mail faz isso de verdade.
+fn envio_spam(d: &Dados, saida: &mut Vec<Alerta>) {
+    struct Envio {
+        destinos: BTreeSet<IpAddr>,
+        aceitos: BTreeSet<IpAddr>,
+        conexoes: u64,
+        portas: BTreeSet<u16>,
+        g: Grupo,
+    }
+    let mut por: BTreeMap<IpAddr, Envio> = BTreeMap::new();
+    for f in d.fluxos {
+        if f.protocolo != "TCP" || !PORTAS_SMTP.contains(&f.porta_destino) || !para_fora(&f.origem, &f.destino) {
+            continue;
+        }
+        let e = por.entry(f.origem).or_insert_with(|| Envio {
+            destinos: BTreeSet::new(),
+            aceitos: BTreeSet::new(),
+            conexoes: 0,
+            portas: BTreeSet::new(),
+            g: Grupo::default(),
+        });
+        e.destinos.insert(f.destino);
+        if matches!(f.estado, "aberta" | "encerrada" | "em_andamento") {
+            e.aceitos.insert(f.destino);
+        }
+        e.conexoes += 1;
+        e.portas.insert(f.porta_destino);
+        e.g.somar(f.inicio_us, f.id);
+    }
+    for (origem, e) in por {
+        if (e.destinos.len() as f64) < lim::SPAM_SERVIDORES {
+            continue;
+        }
+        saida.push(alerta(
+            Novo {
+                regra: "envio_spam",
+                severidade: "alta",
+                host: origem,
+                alvo: None,
+                alvo_ip: None,
+                parametros: vec![
+                    ("servidores", e.destinos.len().to_string()),
+                    ("aceitos", e.aceitos.len().to_string()),
+                    ("conexoes", e.conexoes.to_string()),
+                    ("portas", e.portas.iter().map(u16::to_string).collect::<Vec<_>>().join(", ")),
+                ],
+            },
+            e.g,
         ));
     }
 }

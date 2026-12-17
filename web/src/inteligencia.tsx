@@ -243,7 +243,8 @@ function RegrasQuietas({ r, nomes }: { r: Relatorio; nomes: Map<string, string> 
                   </>
                 ) : (
                   <span className="fraco">
-                    {(["download_executavel", "ataque_web", "credencial_em_claro", "user_agent_suspeito", "tls_antigo", "certificado_suspeito", "porta_incomum"].includes(d.regra)
+                    {(["download_executavel", "ataque_web", "credencial_em_claro", "user_agent_suspeito", "tls_antigo", "certificado_suspeito", "porta_incomum",
+                      "redirecionamento_suspeito", "checkin_c2", "post_disfarcado"].includes(d.regra)
                       ? dg.simOuNao : dg.nada)(numero(d.inspecionados, idioma))}
                   </span>
                 )}

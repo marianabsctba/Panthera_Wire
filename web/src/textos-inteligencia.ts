@@ -50,6 +50,7 @@ const pt = {
     descoberta: "Descoberta",
     movimentacao_lateral: "Movimentação lateral",
     exfiltracao: "Exfiltração",
+    impacto: "Impacto",
     higiene: "Higiene",
   } as Record<string, string>,
   ligacoes: { mesmo_destino: "No mesmo destino, ", pouco_depois: "Pouco depois, ", depois: "Mais tarde, " } as Record<string, string>,
@@ -71,7 +72,7 @@ const pt = {
     confiancaTexto:
       "A confiança diz o quanto os fatos de um host formam uma intrusão encadeada, e não a certeza de cada alerta. Ela olha quantas fases diferentes de um ataque apareceram e quão graves elas são. Alertas de severidade baixa entram na sequência, mas não contam como fase.",
     confiancaRegras: [
-      "Alta: entrega (download ou acesso inicial) seguida, em até 30 minutos, de possível comando e controle no mesmo destino ou com um sinal forte (protocolo disfarçado, rotação de domínios); ou três fases ou mais; ou duas fases com dois ou mais alertas graves.",
+      "Alta: entrega (download ou acesso inicial) seguida, em até 30 minutos, de possível comando e controle no mesmo destino ou com um sinal forte (protocolo disfarçado, rotação de domínios, contato com o nome da máquina, POST disfarçado); ou três fases ou mais; ou duas fases com dois ou mais alertas graves.",
       "Média: duas fases, inclusive entrega e possível comando e controle sem nada que os ligue.",
       "Baixa: uma fase só, mas com um alerta grave.",
     ],
@@ -216,6 +217,7 @@ const pt = {
       proporcao: "enviado ÷ recebido",
       falhas_de_login: "logins recusados",
       mensagens_sem_resposta: "mensagens sem resposta",
+      servidores_smtp: "servidores de e-mail contatados",
     } as Record<string, string>,
   },
   hipoteses: {
@@ -330,7 +332,7 @@ const pt = {
     download_executavel: {
       nome: "Download de executável",
       titulo: (a) => `Download de executável de ${a.alvo}`,
-      frase: (a) => `${a.h} baixou ${a.p.url}${a.p.tamanho ? ` (${bytes(a.p.tamanho)})` : ""}${a.p.ip_direto === "true" ? ", direto de um IP, sem nome de domínio" : ""}.`,
+      frase: (a) => `${a.h} baixou ${a.p.url}${a.p.tamanho ? ` (${bytes(a.p.tamanho)})` : ""}${a.p.ip_direto === "true" ? ", direto de um IP, sem nome de domínio" : ""}${a.p.extensao_falsa === "true" ? ". O arquivo começa como executável do Windows, mas o nome diz outra coisa" : ""}.`,
       porque: "Executáveis e scripts baixados por HTTP sem cifra, de domínios pouco conhecidos, são uma forma comum de entregar malware.",
     },
     ataque_web: {
@@ -389,11 +391,11 @@ const pt = {
     },
     user_agent_suspeito: {
       nome: "User agent suspeito",
-      titulo: (a) => (a.p.marca === "vazio" ? "Requisições sem user agent" : a.p.marca === "navegador_obsoleto" ? "User agent de navegador obsoleto" : `User agent de ${a.p.marca}`),
+      titulo: (a) => (a.p.marca === "vazio" ? "Requisições sem user agent" : a.p.marca === "navegador_obsoleto" ? "User agent de navegador obsoleto" : a.p.marca === "indy library" ? "User agent da biblioteca Indy (Delphi)" : `User agent de ${a.p.marca}`),
       frase: (a) => (a.p.marca === "vazio"
         ? `${a.h} fez requisições HTTP sem se identificar.`
         : `${a.h} fez requisições HTTP como "${a.p.user_agent}".`),
-      porque: "Ferramentas de linha de comando e navegadores obsoletos aparecem muito em scripts de ataque; navegadores atuais não se identificam assim.",
+      porque: "Ferramentas de linha de comando e navegadores obsoletos aparecem muito em scripts de ataque; navegadores atuais não se identificam assim. O user agent padrão da biblioteca Indy, do Delphi, é marca de trojans bancários brasileiros.",
     },
     porta_incomum: {
       nome: "Porta fora do comum",
@@ -431,6 +433,30 @@ const pt = {
       frase: (a) => `${a.h} fez ${a.p.pedidos} requisições com o mesmo formato (${a.p.forma}) para ${a.p.dominios} domínios, como ${a.p.exemplos}, quase todas com erro.`,
       porque: "Malware como FormBook e XLoader espalha o contato por uma lista de domínios, a maioria iscas, para esconder qual é o servidor de comando de verdade.",
     },
+    redirecionamento_suspeito: {
+      nome: "Redirecionamento para arquivo",
+      titulo: (a) => `Link que leva a ${a.p.arquivo}`,
+      frase: (a) => `${a.h} seguiu ${a.p.saltos === "1" ? "um redirecionamento" : `${a.p.saltos} redirecionamentos`} (${a.p.cadeia})${a.p.encurtador === "true" ? ", a partir de um encurtador de links," : ""} que terminou no arquivo ${a.p.arquivo} (${a.p.url}).`,
+      porque: "Link encurtado que pula de site em site até baixar um arquivo compactado é o caminho típico do golpe da segunda via de boleto: o arquivo esconde o executável do malware.",
+    },
+    checkin_c2: {
+      nome: "Contato com o nome da máquina",
+      titulo: (a) => `${a.alvo} recebeu o nome da máquina`,
+      frase: (a) => `${a.h} enviou o nome da máquina (${a.p.nome_maquina}) num formulário para ${a.alvo}${a.p.caminho}${a.p.pedidos !== "1" ? `, ${a.p.pedidos} vezes` : ""}.`,
+      porque: "Malware recém-instalado costuma avisar o servidor de comando que há uma nova vítima, dizendo quem ela é. Site nenhum precisa do nome do computador.",
+    },
+    post_disfarcado: {
+      nome: "POST disfarçado",
+      titulo: (a) => `Dados cifrados enviados como formulário para ${a.alvo}`,
+      frase: (a) => `${a.h} enviou para ${a.alvo} ${a.p.pedidos === "1" ? "um POST que diz ser formulário" : `${a.p.pedidos} POSTs que dizem ser formulário`}, mas o conteúdo não é texto (por exemplo ${a.p.exemplo}).`,
+      porque: "Formulário de verdade é texto. Bytes cifrados passando por um envio de formulário comum são um jeito de esconder a conversa com o servidor de comando no meio da navegação.",
+    },
+    envio_spam: {
+      nome: "Envio de spam",
+      titulo: (a) => `E-mail direto para ${a.p.servidores} servidores`,
+      frase: (a) => `${a.h} abriu ${a.p.conexoes} conexões de e-mail (porta ${a.p.portas}) com ${a.p.servidores} servidores diferentes, e ${a.p.aceitos} deles aceitaram.`,
+      porque: "Uma estação não fala SMTP com dezenas de servidores: ela entrega o e-mail ao servidor da empresa. Fazer isso direto é o sinal de uma máquina usada para mandar spam.",
+    },
   } as Record<string, TextoRegra>,
 };
 
@@ -447,6 +473,7 @@ const en: TextosInteligencia = {
     descoberta: "Discovery",
     movimentacao_lateral: "Lateral movement",
     exfiltracao: "Exfiltration",
+    impacto: "Impact",
     higiene: "Hygiene",
   },
   ligacoes: { mesmo_destino: "To the same destination, ", pouco_depois: "Shortly after, ", depois: "Later, " },
@@ -468,7 +495,7 @@ const en: TextosInteligencia = {
     confiancaTexto:
       "Confidence says how much a host's facts form a chained intrusion, not how certain each alert is. It looks at how many different attack phases showed up and how serious they are. Low severity alerts join the sequence but do not count as a phase.",
     confiancaRegras: [
-      "High: delivery (download or initial access) followed, within 30 minutes, by possible command and control on the same destination or with a strong signal (disguised protocol, domain rotation); or three or more phases; or two phases with two or more serious alerts.",
+      "High: delivery (download or initial access) followed, within 30 minutes, by possible command and control on the same destination or with a strong signal (disguised protocol, domain rotation, check-in with the machine name, disguised POST); or three or more phases; or two phases with two or more serious alerts.",
       "Medium: two phases, including delivery and possible command and control with nothing linking them.",
       "Low: a single phase, but with a serious alert.",
     ],
@@ -611,6 +638,7 @@ const en: TextosInteligencia = {
       proporcao: "sent ÷ received",
       falhas_de_login: "rejected logins",
       mensagens_sem_resposta: "unanswered messages",
+      servidores_smtp: "mail servers contacted",
     },
   },
   hipoteses: {
@@ -725,7 +753,7 @@ const en: TextosInteligencia = {
     download_executavel: {
       nome: "Executable download",
       titulo: (a) => `Executable downloaded from ${a.alvo}`,
-      frase: (a) => `${a.h} downloaded ${a.p.url}${a.p.tamanho ? ` (${bytes(a.p.tamanho)})` : ""}${a.p.ip_direto === "true" ? ", straight from an IP, with no domain name" : ""}.`,
+      frase: (a) => `${a.h} downloaded ${a.p.url}${a.p.tamanho ? ` (${bytes(a.p.tamanho)})` : ""}${a.p.ip_direto === "true" ? ", straight from an IP, with no domain name" : ""}${a.p.extensao_falsa === "true" ? ". The file starts like a Windows executable, but its name says otherwise" : ""}.`,
       porque: "Executables and scripts downloaded over unencrypted HTTP from little-known domains are a common way to deliver malware.",
     },
     ataque_web: {
@@ -784,11 +812,11 @@ const en: TextosInteligencia = {
     },
     user_agent_suspeito: {
       nome: "Suspicious user agent",
-      titulo: (a) => (a.p.marca === "vazio" ? "Requests without a user agent" : a.p.marca === "navegador_obsoleto" ? "Obsolete browser user agent" : `${a.p.marca} user agent`),
+      titulo: (a) => (a.p.marca === "vazio" ? "Requests without a user agent" : a.p.marca === "navegador_obsoleto" ? "Obsolete browser user agent" : a.p.marca === "indy library" ? "Indy library (Delphi) user agent" : `${a.p.marca} user agent`),
       frase: (a) => (a.p.marca === "vazio"
         ? `${a.h} made HTTP requests without identifying itself.`
         : `${a.h} made HTTP requests as "${a.p.user_agent}".`),
-      porque: "Command-line tools and obsolete browsers show up a lot in attack scripts; current browsers do not identify like that.",
+      porque: "Command-line tools and obsolete browsers show up a lot in attack scripts; current browsers do not identify like that. The default user agent of the Delphi Indy library is a hallmark of Brazilian banking trojans.",
     },
     porta_incomum: {
       nome: "Unusual port",
@@ -826,6 +854,30 @@ const en: TextosInteligencia = {
       frase: (a) => `${a.h} made ${a.p.pedidos} requests with the same shape (${a.p.forma}) to ${a.p.dominios} domains, such as ${a.p.exemplos}, almost all of them failing.`,
       porque: "Malware such as FormBook and XLoader spreads its contact across a list of domains, mostly decoys, to hide which one is the real command server.",
     },
+    redirecionamento_suspeito: {
+      nome: "Redirect to a file",
+      titulo: (a) => `Link leading to ${a.p.arquivo}`,
+      frase: (a) => `${a.h} followed ${a.p.saltos === "1" ? "a redirect" : `${a.p.saltos} redirects`} (${a.p.cadeia})${a.p.encurtador === "true" ? ", starting at a link shortener," : ""} that ended at the file ${a.p.arquivo} (${a.p.url}).`,
+      porque: "A shortened link that hops from site to site until it downloads an archive is the typical path of fake invoice scams: the archive hides the malware executable.",
+    },
+    checkin_c2: {
+      nome: "Check-in with the machine name",
+      titulo: (a) => `${a.alvo} received the machine name`,
+      frase: (a) => `${a.h} sent the machine name (${a.p.nome_maquina}) in a form to ${a.alvo}${a.p.caminho}${a.p.pedidos !== "1" ? `, ${a.p.pedidos} times` : ""}.`,
+      porque: "Freshly installed malware usually tells its command server there is a new victim and who it is. No website needs the computer name.",
+    },
+    post_disfarcado: {
+      nome: "Disguised POST",
+      titulo: (a) => `Encrypted data sent as a form to ${a.alvo}`,
+      frase: (a) => `${a.h} sent ${a.alvo} ${a.p.pedidos === "1" ? "a POST that claims to be a form" : `${a.p.pedidos} POSTs that claim to be forms`}, but the content is not text (for example ${a.p.exemplo}).`,
+      porque: "A real form is text. Encrypted bytes going through an ordinary form submission are a way to hide the talk with the command server among regular browsing.",
+    },
+    envio_spam: {
+      nome: "Spam sending",
+      titulo: (a) => `Email straight to ${a.p.servidores} servers`,
+      frase: (a) => `${a.h} opened ${a.p.conexoes} email connections (port ${a.p.portas}) to ${a.p.servidores} different servers, and ${a.p.aceitos} of them accepted.`,
+      porque: "A workstation does not speak SMTP to dozens of servers: it hands email to the company server. Doing it directly is the sign of a machine being used to send spam.",
+    },
   },
 };
 
@@ -840,6 +892,7 @@ const es: TextosInteligencia = {
     descoberta: "Descubrimiento",
     movimentacao_lateral: "Movimiento lateral",
     exfiltracao: "Exfiltración",
+    impacto: "Impacto",
     higiene: "Higiene",
   },
   ligacoes: { mesmo_destino: "Al mismo destino, ", pouco_depois: "Poco después, ", depois: "Más tarde, " },
@@ -861,7 +914,7 @@ const es: TextosInteligencia = {
     confiancaTexto:
       "La confianza indica cuánto los hechos de un host forman una intrusión encadenada, y no la certeza de cada alerta. Mira cuántas fases distintas de un ataque aparecieron y qué tan graves son. Las alertas de severidad baja entran en la secuencia, pero no cuentan como fase.",
     confiancaRegras: [
-      "Alta: entrega (descarga o acceso inicial) seguida, en hasta 30 minutos, de posible comando y control en el mismo destino o con una señal fuerte (protocolo disfrazado, rotación de dominios); o tres fases o más; o dos fases con dos o más alertas graves.",
+      "Alta: entrega (descarga o acceso inicial) seguida, en hasta 30 minutos, de posible comando y control en el mismo destino o con una señal fuerte (protocolo disfrazado, rotación de dominios, contacto con el nombre del equipo, POST disfrazado); o tres fases o más; o dos fases con dos o más alertas graves.",
       "Media: dos fases, incluso entrega y posible comando y control sin nada que los una.",
       "Baja: una sola fase, pero con una alerta grave.",
     ],
@@ -1004,6 +1057,7 @@ const es: TextosInteligencia = {
       proporcao: "enviado ÷ recibido",
       falhas_de_login: "inicios de sesión rechazados",
       mensagens_sem_resposta: "mensajes sin respuesta",
+      servidores_smtp: "servidores de correo contactados",
     },
   },
   hipoteses: {
@@ -1118,7 +1172,7 @@ const es: TextosInteligencia = {
     download_executavel: {
       nome: "Descarga de ejecutable",
       titulo: (a) => `Descarga de ejecutable desde ${a.alvo}`,
-      frase: (a) => `${a.h} descargó ${a.p.url}${a.p.tamanho ? ` (${bytes(a.p.tamanho)})` : ""}${a.p.ip_direto === "true" ? ", directo desde una IP, sin nombre de dominio" : ""}.`,
+      frase: (a) => `${a.h} descargó ${a.p.url}${a.p.tamanho ? ` (${bytes(a.p.tamanho)})` : ""}${a.p.ip_direto === "true" ? ", directo desde una IP, sin nombre de dominio" : ""}${a.p.extensao_falsa === "true" ? ". El archivo empieza como un ejecutable de Windows, pero el nombre dice otra cosa" : ""}.`,
       porque: "Ejecutables y scripts descargados por HTTP sin cifrar, desde dominios poco conocidos, son una forma común de entregar malware.",
     },
     ataque_web: {
@@ -1177,11 +1231,11 @@ const es: TextosInteligencia = {
     },
     user_agent_suspeito: {
       nome: "User agent sospechoso",
-      titulo: (a) => (a.p.marca === "vazio" ? "Solicitudes sin user agent" : a.p.marca === "navegador_obsoleto" ? "User agent de navegador obsoleto" : `User agent de ${a.p.marca}`),
+      titulo: (a) => (a.p.marca === "vazio" ? "Solicitudes sin user agent" : a.p.marca === "navegador_obsoleto" ? "User agent de navegador obsoleto" : a.p.marca === "indy library" ? "User agent de la biblioteca Indy (Delphi)" : `User agent de ${a.p.marca}`),
       frase: (a) => (a.p.marca === "vazio"
         ? `${a.h} hizo solicitudes HTTP sin identificarse.`
         : `${a.h} hizo solicitudes HTTP como "${a.p.user_agent}".`),
-      porque: "Herramientas de línea de comandos y navegadores obsoletos aparecen mucho en scripts de ataque; los navegadores actuales no se identifican así.",
+      porque: "Herramientas de línea de comandos y navegadores obsoletos aparecen mucho en scripts de ataque; los navegadores actuales no se identifican así. El user agent por defecto de la biblioteca Indy, de Delphi, es típico de los troyanos bancarios brasileños.",
     },
     porta_incomum: {
       nome: "Puerto inusual",
@@ -1218,6 +1272,30 @@ const es: TextosInteligencia = {
       titulo: (a) => `Mismo pedido a ${a.p.dominios} dominios distintos`,
       frase: (a) => `${a.h} hizo ${a.p.pedidos} solicitudes con el mismo formato (${a.p.forma}) a ${a.p.dominios} dominios, como ${a.p.exemplos}, casi todas con error.`,
       porque: "Malware como FormBook y XLoader reparte el contacto entre una lista de dominios, en su mayoría señuelos, para esconder cuál es el servidor de comando real.",
+    },
+    redirecionamento_suspeito: {
+      nome: "Redirección a un archivo",
+      titulo: (a) => `Enlace que lleva a ${a.p.arquivo}`,
+      frase: (a) => `${a.h} siguió ${a.p.saltos === "1" ? "una redirección" : `${a.p.saltos} redirecciones`} (${a.p.cadeia})${a.p.encurtador === "true" ? ", a partir de un acortador de enlaces," : ""} que terminó en el archivo ${a.p.arquivo} (${a.p.url}).`,
+      porque: "Un enlace acortado que salta de sitio en sitio hasta descargar un archivo comprimido es el camino típico de las estafas con facturas falsas: el archivo esconde el ejecutable del malware.",
+    },
+    checkin_c2: {
+      nome: "Contacto con el nombre del equipo",
+      titulo: (a) => `${a.alvo} recibió el nombre del equipo`,
+      frase: (a) => `${a.h} envió el nombre del equipo (${a.p.nome_maquina}) en un formulario a ${a.alvo}${a.p.caminho}${a.p.pedidos !== "1" ? `, ${a.p.pedidos} veces` : ""}.`,
+      porque: "El malware recién instalado suele avisar al servidor de comando que hay una nueva víctima y quién es. Ningún sitio necesita el nombre del equipo.",
+    },
+    post_disfarcado: {
+      nome: "POST disfrazado",
+      titulo: (a) => `Datos cifrados enviados como formulario a ${a.alvo}`,
+      frase: (a) => `${a.h} envió a ${a.alvo} ${a.p.pedidos === "1" ? "un POST que dice ser un formulario" : `${a.p.pedidos} POST que dicen ser formularios`}, pero el contenido no es texto (por ejemplo ${a.p.exemplo}).`,
+      porque: "Un formulario real es texto. Bytes cifrados que pasan por un envío de formulario común son una forma de esconder la conversación con el servidor de comando entre la navegación.",
+    },
+    envio_spam: {
+      nome: "Envío de spam",
+      titulo: (a) => `Correo directo a ${a.p.servidores} servidores`,
+      frase: (a) => `${a.h} abrió ${a.p.conexoes} conexiones de correo (puerto ${a.p.portas}) con ${a.p.servidores} servidores distintos, y ${a.p.aceitos} aceptaron.`,
+      porque: "Una estación de trabajo no habla SMTP con decenas de servidores: entrega el correo al servidor de la empresa. Hacerlo directo es la señal de un equipo usado para enviar spam.",
     },
   },
 };

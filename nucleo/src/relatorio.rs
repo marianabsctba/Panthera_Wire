@@ -211,6 +211,14 @@ pub struct EventoHttp {
     pub tipo_conteudo: Option<String>,
     pub tamanho: Option<u64>,
     pub servidor_http: Option<String>,
+    /// Para onde a resposta redirecionou (cabeçalho Location).
+    pub redireciona: Option<String>,
+    /// Formato do arquivo pelos primeiros bytes da resposta (pe, elf, zip...).
+    pub assinatura: Option<&'static str>,
+    /// Pedido declarado como formulário com corpo que não é texto.
+    pub corpo_binario: bool,
+    /// Valor do formulário com formato de nome de computador.
+    pub nome_maquina: Option<String>,
 }
 
 #[derive(Serialize)]

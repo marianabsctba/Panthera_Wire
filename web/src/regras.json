@@ -16,5 +16,9 @@
   { "regra": "sondagem_udp", "tecnica": "T1046", "fase": "descoberta", "d3fend": ["D3-CAA", "D3-ISVA"] },
   { "regra": "certificado_suspeito", "tecnica": "T1573.002", "fase": "comando_e_controle", "d3fend": ["D3-PCA"] },
   { "regra": "protocolo_disfarcado", "tecnica": "T1571", "fase": "comando_e_controle", "d3fend": ["D3-PMAD"] },
-  { "regra": "c2_rotativo", "tecnica": "T1008", "fase": "comando_e_controle", "d3fend": ["D3-CSPP"] }
+  { "regra": "c2_rotativo", "tecnica": "T1008", "fase": "comando_e_controle", "d3fend": ["D3-CSPP"] },
+  { "regra": "redirecionamento_suspeito", "tecnica": "T1204.001", "fase": "entrega", "d3fend": ["D3-UA"] },
+  { "regra": "checkin_c2", "tecnica": "T1071.001", "fase": "comando_e_controle", "d3fend": ["D3-CSPP"] },
+  { "regra": "post_disfarcado", "tecnica": "T1001", "fase": "comando_e_controle", "d3fend": ["D3-PMAD"] },
+  { "regra": "envio_spam", "tecnica": "T1496.002", "fase": "impacto", "d3fend": ["D3-CAA"] }
 ]

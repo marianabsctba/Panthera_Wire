@@ -10,13 +10,36 @@ pub enum MensagemHttp {
         autorizacao: Option<String>,
         /// Havia um campo de senha no formulário ou na URL. O valor nunca é guardado.
         senha_em_claro: bool,
+        /// Tipo declarado do corpo e tamanho anunciado, para ler o corpo
+        /// quando ele chega no segmento seguinte.
+        tipo_corpo: Option<String>,
+        tamanho_corpo: u64,
+        /// O que deu para ver no corpo, se veio no mesmo segmento.
+        corpo: Option<Corpo>,
     },
     Resposta {
         status: u16,
         tipo_conteudo: Option<String>,
         tamanho: Option<u64>,
         servidor: Option<String>,
+        /// Cabeçalho Location dos redirecionamentos.
+        local: Option<String>,
+        /// Assinatura do arquivo no começo do corpo, se veio no mesmo segmento.
+        assinatura: Option<&'static str>,
+        /// O corpo não veio neste segmento.
+        sem_corpo: bool,
     },
+}
+
+/// O que interessa no corpo de um pedido. Nenhum valor é guardado, exceto um
+/// que tenha cara de nome de máquina.
+#[derive(Default)]
+pub struct Corpo {
+    /// Declarado como formulário, mas com bytes que não são texto: dado
+    /// cifrado ou compactado fingindo ser um formulário comum.
+    pub binario_como_formulario: bool,
+    /// Valor do formulário com formato de nome de computador Windows.
+    pub nome_maquina: Option<String>,
 }
 
 const METODOS: [&str; 9] = ["GET", "POST", "PUT", "HEAD", "DELETE", "OPTIONS", "PATCH", "CONNECT", "TRACE"];
@@ -47,11 +70,17 @@ pub fn ler(c: &[u8]) -> Option<MensagemHttp> {
 
     if let Some(resto) = primeira.strip_prefix(b"HTTP/1.") {
         let status = std::str::from_utf8(resto.get(2..5)?).ok()?.parse().ok()?;
+        let corpo = corpo(c).filter(|b| !b.is_empty());
+        // Corpo em pedaços ou compactado não começa com o arquivo.
+        let codificado = campo("transfer-encoding", 64).is_some() || campo("content-encoding", 64).is_some();
         return Some(MensagemHttp::Resposta {
             status,
             tipo_conteudo: campo("content-type", 128),
             tamanho: campo("content-length", 20).and_then(|v| v.parse().ok()),
             servidor: campo("server", 128),
+            local: campo("location", 512).filter(|v| !v.is_empty()),
+            assinatura: if codificado { None } else { corpo.and_then(assinatura) },
+            sem_corpo: corpo.is_none() && !codificado,
         });
     }
 
@@ -64,14 +93,80 @@ pub fn ler(c: &[u8]) -> Option<MensagemHttp> {
     if !partes.next()?.starts_with(b"HTTP/") {
         return None;
     }
+    let tipo_corpo = campo("content-type", 128);
+    let tamanho_corpo = campo("content-length", 20).and_then(|v| v.parse().ok()).unwrap_or(0);
+    let corpo_aqui = corpo(c).filter(|b| !b.is_empty());
     Some(MensagemHttp::Requisicao {
         metodo: metodo.into(),
         caminho,
         host: campo("host", 255),
         user_agent: campo("user-agent", 512),
         autorizacao: campo("authorization", 64).and_then(|v| v.split_whitespace().next().map(str::to_owned)),
-        senha_em_claro: tem_senha(primeira) || corpo(c).is_some_and(tem_senha),
+        senha_em_claro: tem_senha(primeira) || corpo_aqui.is_some_and(tem_senha),
+        corpo: corpo_aqui.map(|b| ler_corpo(tipo_corpo.as_deref(), b)),
+        tipo_corpo,
+        tamanho_corpo,
     })
+}
+
+/// Formato do arquivo pelos primeiros bytes. Só os que importam para entrega
+/// de malware: executáveis e arquivos compactados.
+pub fn assinatura(b: &[u8]) -> Option<&'static str> {
+    if b.starts_with(b"MZ") && b.len() >= 64 {
+        Some("pe")
+    } else if b.starts_with(b"\x7fELF") {
+        Some("elf")
+    } else if b.starts_with(b"PK\x03\x04") {
+        Some("zip")
+    } else if b.starts_with(b"Rar!\x1a\x07") {
+        Some("rar")
+    } else if b.starts_with(b"7z\xbc\xaf\x27\x1c") {
+        Some("7z")
+    } else {
+        None
+    }
+}
+
+/// Lê o corpo de um pedido. `tipo` é o Content-Type declarado.
+pub fn ler_corpo(tipo: Option<&str>, b: &[u8]) -> Corpo {
+    let b = &b[..b.len().min(4096)];
+    let formulario = tipo.is_some_and(|t| t.to_ascii_lowercase().starts_with("application/x-www-form-urlencoded"));
+    if !formulario {
+        return Corpo::default();
+    }
+    // Formulário é texto: letras, números e %XX. Mais de um quarto de bytes
+    // fora disso não é formulário.
+    let estranhos = b.iter().filter(|c| !(c.is_ascii_graphic() || **c == b' ')).count();
+    if b.len() >= 16 && estranhos * 4 > b.len() {
+        return Corpo { binario_como_formulario: true, nome_maquina: None };
+    }
+    let texto = String::from_utf8_lossy(b);
+    let nome_maquina = texto.split('&').find_map(|par| {
+        let (chave, valor) = par.split_once('=')?;
+        let valor = valor.replace("%2D", "-").replace("%2d", "-");
+        nome_de_maquina(chave, &valor).then_some(valor)
+    });
+    Corpo { binario_como_formulario: false, nome_maquina }
+}
+
+/// Chaves que costumam carregar o nome da máquina no contato de um malware.
+const CHAVES_DE_MAQUINA: &[&str] =
+    &["computername", "computer", "hostname", "host_name", "machine", "machinename", "pcname", "pc", "maquina", "cli"];
+
+/// Nome NetBIOS (até 15 caracteres, letras, números e hífen) no formato que o
+/// Windows dá por padrão, como DESKTOP-ABC123, WIN-ABC123 ou FULANO-PC. Com uma
+/// chave que diz "nome da máquina", basta o formato NetBIOS em maiúsculas.
+fn nome_de_maquina(chave: &str, valor: &str) -> bool {
+    let netbios = (3..=15).contains(&valor.len())
+        && valor.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+        && valor.bytes().any(|c| c.is_ascii_alphabetic());
+    if !netbios {
+        return false;
+    }
+    let m = valor.to_ascii_uppercase();
+    let padrao = m.ends_with("-PC") || m.starts_with("DESKTOP-") || m.starts_with("WIN-") || m.starts_with("LAPTOP-");
+    let chave = chave.to_ascii_lowercase();
+    padrao || (CHAVES_DE_MAQUINA.contains(&chave.as_str()) && !valor.bytes().any(|c| c.is_ascii_lowercase()) && valor.contains('-'))
 }
 
 const CAMPOS_DE_SENHA: [&[u8]; 6] = [b"pass=", b"password=", b"passwd=", b"pwd=", b"senha=", b"\"password\":"];
@@ -115,6 +210,35 @@ mod testes {
         let c = b"GET /busca?q=password HTTP/1.1\r\nHost: a\r\n\r\n";
         let Some(MensagemHttp::Requisicao { senha_em_claro, .. }) = ler(c) else { panic!() };
         assert!(!senha_em_claro);
+    }
+
+    #[test]
+    fn nome_da_maquina_no_formulario() {
+        let c = ler_corpo(Some("application/x-www-form-urlencoded"), b"tipo=cli&cli=VENTURA-PC");
+        assert_eq!(c.nome_maquina.as_deref(), Some("VENTURA-PC"));
+        assert!(!c.binario_como_formulario);
+        let c = ler_corpo(Some("application/x-www-form-urlencoded"), b"q=busca&lang=pt-BR&page=2");
+        assert!(c.nome_maquina.is_none());
+        // Nome no formato padrão, mas o corpo não é formulário.
+        assert!(ler_corpo(Some("application/json"), b"VENTURA-PC").nome_maquina.is_none());
+    }
+
+    #[test]
+    fn formulario_que_nao_e_texto() {
+        let binario: Vec<u8> = (0u8..128).map(|i| i.wrapping_mul(37) ^ 0xa5).collect();
+        assert!(ler_corpo(Some("application/x-www-form-urlencoded"), &binario).binario_como_formulario);
+        assert!(!ler_corpo(Some("application/octet-stream"), &binario).binario_como_formulario);
+    }
+
+    #[test]
+    fn redirecionamento_e_assinatura() {
+        let c = b"HTTP/1.1 302 Found\r\nlocation: https://example.test/a/Boleto.zip?d=1\r\nContent-Length: 0\r\n\r\n";
+        let Some(MensagemHttp::Resposta { local, .. }) = ler(c) else { panic!() };
+        assert_eq!(local.as_deref(), Some("https://example.test/a/Boleto.zip?d=1"));
+        let mut c = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\r\nMZ".to_vec();
+        c.extend([0u8; 62]);
+        let Some(MensagemHttp::Resposta { assinatura, .. }) = ler(&c) else { panic!() };
+        assert_eq!(assinatura, Some("pe"));
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
 use crate::decodificacao::lado_de_dentro;
-use crate::deteccao::{conhecido, mediana, para_fora, Dados, REGRAS};
+use crate::deteccao::{conhecido, conta_como_varredura_de_hosts, mediana, para_fora, Dados, PORTAS_SMTP, REGRAS};
 use crate::relatorio::{Alerta, CasoProximo, Condicao, Diagnostico};
 
 pub const BEACON_CONEXOES: f64 = 6.0;
@@ -24,6 +24,7 @@ pub const EXFIL_PROPORCAO: f64 = 5.0;
 pub const BRUTA_FALHAS: f64 = 10.0;
 pub const SONDAGEM_UDP: f64 = 20.0;
 pub const ROTACAO_DOMINIOS: f64 = 5.0;
+pub const SPAM_SERVIDORES: f64 = 10.0;
 
 fn condicao(medida: &'static str, valor: f64, limiar: f64) -> Condicao {
     Condicao { medida, valor: (valor * 10.0).round() / 10.0, limiar, ok: valor >= limiar }
@@ -135,6 +136,9 @@ fn mais_perto(d: &Dados, regra: &str) -> (Option<CasoProximo>, u64) {
             let mut por: BTreeMap<(IpAddr, Option<IpAddr>, Option<u16>), BTreeSet<String>> = BTreeMap::new();
             let portas = regra == "varredura_portas";
             for f in d.fluxos.iter().filter(|f| f.protocolo == "TCP" && matches!(f.estado, "sem_resposta" | "recusada")) {
+                if !portas && !conta_como_varredura_de_hosts(d, f) {
+                    continue;
+                }
                 let chave = if portas { (f.origem, Some(f.destino), None) } else { (f.origem, None, Some(f.porta_destino)) };
                 let valor = if portas { f.porta_destino.to_string() } else { f.destino.to_string() };
                 por.entry(chave).or_default().insert(valor);
@@ -145,6 +149,17 @@ fn mais_perto(d: &Dados, regra: &str) -> (Option<CasoProximo>, u64) {
                 m.considerar(o, alvo, vec![condicao(medida, itens.len() as f64, VARREDURA)]);
             }
             d.fluxos.iter().filter(|f| f.protocolo == "TCP").count() as u64
+        }
+        "envio_spam" => {
+            let mut por: BTreeMap<IpAddr, BTreeSet<IpAddr>> = BTreeMap::new();
+            let smtp = |f: &&crate::relatorio::Fluxo| f.protocolo == "TCP" && PORTAS_SMTP.contains(&f.porta_destino);
+            for f in d.fluxos.iter().filter(smtp).filter(|f| para_fora(&f.origem, &f.destino)) {
+                por.entry(f.origem).or_default().insert(f.destino);
+            }
+            for (o, destinos) in por {
+                m.considerar(o, None, vec![condicao("servidores_smtp", destinos.len() as f64, SPAM_SERVIDORES)]);
+            }
+            d.fluxos.iter().filter(smtp).count() as u64
         }
         "movimentacao_lateral" => {
             let mut por: BTreeMap<IpAddr, BTreeSet<IpAddr>> = BTreeMap::new();
@@ -200,7 +215,13 @@ fn mais_perto(d: &Dados, regra: &str) -> (Option<CasoProximo>, u64) {
         }
         // Regras de sim ou não (um padrão aparece ou não): não há "quase".
         // Fica o quanto foi olhado.
-        "download_executavel" | "ataque_web" | "credencial_em_claro" | "user_agent_suspeito" => d.http.len() as u64,
+        "download_executavel"
+        | "ataque_web"
+        | "credencial_em_claro"
+        | "user_agent_suspeito"
+        | "redirecionamento_suspeito"
+        | "checkin_c2"
+        | "post_disfarcado" => d.http.len() as u64,
         "tls_antigo" | "certificado_suspeito" => d.tls.len() as u64,
         _ => d.fluxos.len() as u64,
     };

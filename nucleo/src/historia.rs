@@ -17,7 +17,7 @@ fn ordem(fase: &str) -> Option<u8> {
         "credenciais" => 3,
         "descoberta" => 3,
         "movimentacao_lateral" => 4,
-        "exfiltracao" => 5,
+        "exfiltracao" | "impacto" => 5,
         _ => return None,
     })
 }
@@ -29,7 +29,7 @@ const PROXIMO_US: u64 = 30 * 60 * 1_000_000;
 /// isso não precisam dividir destino com a entrega. Beaconing fica de fora (jogo
 /// e atualizador também consultam servidor em intervalos regulares), assim como
 /// certificado ruim, que aparece em serviço legítimo.
-const CONTROLE_FORTE: &[&str] = &["protocolo_disfarcado", "c2_rotativo"];
+const CONTROLE_FORTE: &[&str] = &["protocolo_disfarcado", "c2_rotativo", "checkin_c2", "post_disfarcado"];
 
 /// Entrega e controle só se sustentam juntos com algo que os ligue: o mesmo
 /// destino ou um sinal forte. Coincidir no tempo não basta: muito malware baixa

@@ -86,6 +86,10 @@ export interface EventoHttp {
   tipo_conteudo: string | null;
   tamanho: number | null;
   servidor_http: string | null;
+  redireciona: string | null;
+  assinatura: string | null;
+  corpo_binario: boolean;
+  nome_maquina: string | null;
 }
 
 export interface EventoTls {
